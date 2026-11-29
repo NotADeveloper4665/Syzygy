@@ -437,6 +437,7 @@ namespace config {
     }
   }  // namespace dd
 
+  bool sandybridge_pascal_profile = true;
   video_t video {
     false, // headless_mode
     true, // limit_framerate
