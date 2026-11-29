@@ -20,6 +20,7 @@ extern "C" {
 
 // local includes
 #include "cuda.h"
+#include "src/config.h"
 #include "graphics.h"
 #include "src/logging.h"
 #include "src/utility.h"
@@ -463,6 +464,10 @@ namespace cuda {
       return nullptr;
     }
 
+    if (!vram && config::sandybridge_pascal_profile) {
+      BOOST_LOG(error) << "Strict Pascal profile rejects CUDA host-memory upload"sv;
+      return nullptr;
+    }
     std::unique_ptr<cuda_t> cuda;
 
     if (vram) {
