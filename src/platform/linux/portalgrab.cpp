@@ -812,8 +812,7 @@ namespace portal {
         if (use_dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
             auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
-            params[n_params] = format_param;
-            n_params++;
+            if (format_param && n_params < MAX_PARAMS) params[n_params++] = format_param;
           }
         }
 
@@ -823,8 +822,7 @@ namespace portal {
             break;
           }
           auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, fmt.pw_format, nullptr, 0);
-          params[n_params] = format_param;
-          n_params++;
+          if (format_param && n_params < MAX_PARAMS) params[n_params++] = format_param;
         }
 
         pw_stream_connect(stream_data.stream, PW_DIRECTION_INPUT, node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params);
@@ -1261,7 +1259,8 @@ namespace portal {
 
     int get_dmabuf_modifiers() {
       if (wl_display.init() < 0) {
-        return -1;
+        BOOST_LOG(warning) << "Wayland DMA-BUF discovery unavailable; using PipeWire memory buffers"sv;
+        return 0;
       }
 
       auto egl_display = egl::make_display(wl_display.get());
