@@ -1022,6 +1022,14 @@ namespace portal {
 
   class portal_t: public platf::display_t {
   public:
+    ~portal_t() override {
+      for (int i = 0; i < n_dmabuf_infos; ++i) {
+        g_free(dmabuf_infos[i].modifiers);
+        dmabuf_infos[i].modifiers = nullptr;
+      }
+      n_dmabuf_infos = 0;
+    }
+
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       framerate = config.framerate;
       delay = std::chrono::nanoseconds {1s} / framerate;
@@ -1219,6 +1227,9 @@ namespace portal {
       }
 
       for (EGLint i = 0; i < MIN(num_dmabuf_formats, MAX_DMABUF_FORMATS); i++) {
+        if (n_dmabuf_infos >= MAX_DMABUF_FORMATS) {
+          break;
+        }
         uint32_t pw_format = lookup_pw_format(dmabuf_formats[i]);
         if (pw_format == 0) {
           continue;

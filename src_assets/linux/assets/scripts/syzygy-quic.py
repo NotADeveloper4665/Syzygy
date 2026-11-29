@@ -124,6 +124,9 @@ class Tunnel(QuicConnectionProtocol):
         self.cert = None
         self.buffers = {}
         self.kinds = {}
+        self.ended_streams = set()
+        self.tcp_read_ended = set()
+        self.quic_read_ended = set()
         self.writers = {}
         self.udp = {}
         self.seq = 0
@@ -220,6 +223,10 @@ class Tunnel(QuicConnectionProtocol):
             else:
                 raise RuntimeError('Disallowed channel')
         kind = self.kinds[stream]
+        if kind == 'pending':
+            if ended:
+                self.ended_streams.add(stream)
+            return
         if kind == 'control':
             while len(buf) >= 4:
                 length = struct.unpack_from('!I', buf)[0]
@@ -233,6 +240,7 @@ class Tunnel(QuicConnectionProtocol):
         elif kind == 'tcp':
             writer = self.writers.get(stream)
             if writer is None:
+                self.ended_streams.discard(stream)
                 buf.clear()
                 return
             if buf:
@@ -240,8 +248,15 @@ class Tunnel(QuicConnectionProtocol):
                 buf.clear()
                 if writer.transport.get_write_buffer_size() > MAX_BUFFER:
                     raise RuntimeError('TCP backpressure limit')
-            if ended:
-                writer.close()
+            if ended or stream in self.ended_streams:
+                self.ended_streams.discard(stream)
+                self.quic_read_ended.add(stream)
+                if stream in self.tcp_read_ended or writer.is_closing():
+                    self.close_tcp_stream(stream)
+                elif writer.can_write_eof():
+                    writer.write_eof()
+                else:
+                    self.close_tcp_stream(stream)
 
     def authentication(self, message):
         if self.server:
@@ -348,9 +363,10 @@ class Tunnel(QuicConnectionProtocol):
             reader, writer = await asyncio.open_connection('127.0.0.1', port, local_addr=(self.local, 0))
             self.writers[stream] = writer
             self.kinds[stream] = 'tcp'
-            self.process(stream)
+            self.process(stream, stream in self.ended_streams)
             await self.pump(reader, stream)
         except Exception as error:
+            self.ended_streams.discard(stream)
             self.fail(str(error) or type(error).__name__)
 
     async def client_tcp(self, reader, writer, port):
@@ -363,7 +379,16 @@ class Tunnel(QuicConnectionProtocol):
         except Exception as error:
             self.fail(str(error) or type(error).__name__)
 
+    def close_tcp_stream(self, stream):
+        self.ended_streams.discard(stream)
+        self.tcp_read_ended.discard(stream)
+        self.quic_read_ended.discard(stream)
+        writer = self.writers.pop(stream, None)
+        if writer:
+            writer.close()
+
     async def pump(self, reader, stream):
+        completed_cleanly = False
         try:
             while self.still_authorized():
                 data = await reader.read(16384)
@@ -376,10 +401,15 @@ class Tunnel(QuicConnectionProtocol):
                 self.transmit()
             self._quic.send_stream_data(stream, b'', end_stream=True)
             self.transmit()
+            completed_cleanly = self.still_authorized()
         finally:
-            writer = self.writers.pop(stream, None)
-            if writer:
-                writer.close()
+            if completed_cleanly:
+                self.tcp_read_ended.add(stream)
+                writer = self.writers.get(stream)
+                if stream in self.quic_read_ended or writer is None or writer.is_closing():
+                    self.close_tcp_stream(stream)
+            else:
+                self.close_tcp_stream(stream)
 
     def cleanup(self):
         self.deadline.cancel()

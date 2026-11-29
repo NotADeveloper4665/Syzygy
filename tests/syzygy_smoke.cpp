@@ -65,6 +65,10 @@ int main() {
     rejects([] { parse({"syzygy", "-headless", "-virtual"}); }, "headless cannot reuse a logged-in portal session");
     rejects([] { parse({"syzygy", "-headless", "capture=kms"}); }, "headless rejects physical capture overrides");
     rejects([] { parse({"syzygy", "-headless", "--creds", "name", "password"}); }, "headless rejects administrative commands");
+    rejects([] { parse({"syzygy", "-quic", "--creds", "name", "password"}); }, "quic rejects administrative commands");
+    rejects([] { parse({"syzygy", "-status", "--creds", "name", "password"}); }, "status rejects administrative commands");
+    rejects([] { parse({"syzygy", "-stop", "--creds", "name", "password"}); }, "stop rejects administrative commands");
+    rejects([] { parse({"syzygy", "-foreground", "--creds", "name", "password"}); }, "foreground rejects administrative commands");
     const auto virtual_host = parse({"syzygy", "-s", "-auto", "-virtual", "-psk"});
     require(virtual_host.virtual_display && virtual_host.capture_override && virtual_host.automatic,
       "virtual display retains portal selection in automatic mode");

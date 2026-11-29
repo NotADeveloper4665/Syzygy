@@ -65,7 +65,7 @@ class Monitor:
             self.hide_phrase = False
             if not line.startswith('['):
                 return None
-        if re.search(r'\b[a-z]+(?:[- ][a-z]+){5}\b', line.strip()) and not line.startswith('['):
+        if not line.startswith('[') and re.fullmatch(r'(?:Syzygy pairing phrase:\s*)?[a-z]{1,9}(?:[- ][a-z]{1,9}){5}', line.strip()):
             return None
         event = re.search(r'SYZYGY_SESSION_(START|STOP) (\d+)(?: (H\.264|HEVC|AV1))?', line)
         if event:

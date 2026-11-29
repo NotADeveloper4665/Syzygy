@@ -72,6 +72,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                         writer.close()
                         await writer.wait_closed()
                         await asyncio.sleep(.01)
+                    # Half-closed TCP request (FIN before response) must still receive the full reply.
+                    reader, writer = await asyncio.open_connection(client_options.local, base+21)
+                    writer.write(b'HALFCLOSE')
+                    await writer.drain()
+                    writer.write_eof()
+                    self.assertEqual(await asyncio.wait_for(reader.read(), 3), b'HALFCLOSE')
+                    writer.close()
+                    await writer.wait_closed()
                     for p in (base+9,base+10,base+11):
                         loop=asyncio.get_running_loop()
                         import socket
@@ -164,5 +172,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         for i in range(1000):r.receive(sq.FRAGMENT.pack(9,i,0,2)+b'x'*1000)
         self.assertLessEqual(len(r.pending),128)
         self.assertLessEqual(r.bytes,sq.MAX_BUFFER)
+
+    def test_packaged_and_transport_scripts_match(self):
+        packaged = Path(__file__).resolve().parents[1] / 'src_assets/linux/assets/scripts/syzygy-quic.py'
+        self.assertEqual(SCRIPT.read_bytes(), packaged.read_bytes())
 
 if __name__=='__main__':unittest.main()

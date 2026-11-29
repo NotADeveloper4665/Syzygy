@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -57,12 +58,14 @@ namespace syzygy::headless {
       }
       return true;
     }
-    int node_id() const { return node; }
-    int screen_width() const { return width; }
-    int screen_height() const { return height; }
+    int node_id() const { return node.load(); }
+    int screen_width() const { return width.load(); }
+    int screen_height() const { return height.load(); }
     template<class F> void send(F operation) {
       if (!start()) return;
       std::scoped_lock lock(mutex);
+      drain_events_locked();
+      if (!display || !input || failed.load()) return;
       operation(input);
       wl_display_flush(display);
     }
@@ -75,8 +78,25 @@ namespace syzygy::headless {
     zkde_screencast_unstable_v1 *manager = nullptr;
     zkde_screencast_stream_unstable_v1 *stream = nullptr;
     org_kde_kwin_fake_input *input = nullptr;
-    int node = 0, width = 0, height = 0;
-    bool failed = false;
+    std::atomic<int> node {0}, width {0}, height {0};
+    std::atomic<bool> failed {false};
+    void drain_events_locked() {
+      if (!display) return;
+      while (wl_display_prepare_read(display) != 0) {
+        if (wl_display_dispatch_pending(display) < 0) {
+          failed.store(true);
+          return;
+        }
+      }
+      pollfd fd {wl_display_get_fd(display), POLLIN, 0};
+      if (poll(&fd, 1, 0) > 0 && (fd.revents & POLLIN)) {
+        if (wl_display_read_events(display) < 0 || wl_display_dispatch_pending(display) < 0) {
+          failed.store(true);
+        }
+      } else {
+        wl_display_cancel_read(display);
+      }
+    }
     void close() {
       if (stream) zkde_screencast_stream_unstable_v1_close(stream);
       if (input) org_kde_kwin_fake_input_destroy(input);
@@ -85,7 +105,7 @@ namespace syzygy::headless {
       if (registry) wl_registry_destroy(registry);
       if (display) { wl_display_flush(display); wl_display_disconnect(display); }
       display = nullptr; registry = nullptr; output = nullptr;
-      manager = nullptr; stream = nullptr; input = nullptr; node = 0; failed = false;
+      manager = nullptr; stream = nullptr; input = nullptr; node.store(0); width.store(0); height.store(0); failed.store(false);
     }
     static void global(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
       auto &s = *static_cast<kwin_session *>(data);
