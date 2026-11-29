@@ -630,9 +630,9 @@ namespace stream {
 
       size_t blocksize;
       size_t prefixsize;
-      util::buffer_t<char> shards;
-      util::buffer_t<char> headers;
-      util::buffer_t<uint8_t *> shards_p;
+      std::vector<char> shards;
+      std::vector<char> headers;
+      std::vector<uint8_t *> shards_p;
 
       std::vector<platf::buffer_descriptor_t> payload_buffers;
 
@@ -649,7 +649,7 @@ namespace stream {
       }
     };
 
-    static fec_t encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
+    static fec_t &encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
       auto payload_size = payload.size();
 
       auto pad = payload_size % blocksize != 0;
@@ -670,9 +670,16 @@ namespace stream {
       // If we need to store a zero-padded data shard, allocate that first to
       // to keep the shards in order and reduce buffer fragmentation
       auto parity_shard_offset = pad ? 1 : 0;
-      util::buffer_t<char> shards {(parity_shard_offset + parity_shards) * blocksize};
-      util::buffer_t<uint8_t *> shards_p {nr_shards};
-      std::vector<platf::buffer_descriptor_t> payload_buffers;
+      // The caller sends each block synchronously before requesting another.
+      // Reuse storage per broadcast thread; never retain pointers across encode().
+      thread_local fec_t workspace {};
+      auto &shards = workspace.shards;
+      auto &shards_p = workspace.shards_p;
+      auto &payload_buffers = workspace.payload_buffers;
+      shards.resize((parity_shard_offset + parity_shards) * blocksize);
+      shards_p.resize(nr_shards);
+      workspace.headers.resize(nr_shards * prefixsize);
+      payload_buffers.clear();
       payload_buffers.reserve(2);
 
       // Point into the payload buffer for all except the final padded data shard
@@ -699,7 +706,7 @@ namespace stream {
       }
 
       // Add a payload buffer describing the shard buffer
-      payload_buffers.emplace_back(std::begin(shards), shards.size());
+      payload_buffers.emplace_back(shards.data(), shards.size());
 
       if (fecpercentage != 0) {
         // Point into our allocated buffer for the parity shards
@@ -718,20 +725,15 @@ namespace stream {
           cached_data = data_shards;
           cached_parity = parity_shards;
         }
-        reed_solomon_encode(cached_rs.get(), shards_p.begin(), nr_shards, blocksize);
+        reed_solomon_encode(cached_rs.get(), shards_p.data(), nr_shards, blocksize);
       }
 
-      return {
-        data_shards,
-        nr_shards,
-        fecpercentage,
-        blocksize,
-        prefixsize,
-        std::move(shards),
-        util::buffer_t<char> {nr_shards * prefixsize},
-        std::move(shards_p),
-        std::move(payload_buffers),
-      };
+      workspace.data_shards = data_shards;
+      workspace.nr_shards = nr_shards;
+      workspace.percentage = fecpercentage;
+      workspace.blocksize = blocksize;
+      workspace.prefixsize = prefixsize;
+      return workspace;
     }
   }  // namespace fec
 
@@ -1581,12 +1583,12 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          auto &shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
           auto batch_info = platf::batched_send_info_t {
-            shards.headers.begin(),
+            shards.headers.data(),
             shards.prefixsize,
             shards.payload_buffers,
             shards.blocksize,
