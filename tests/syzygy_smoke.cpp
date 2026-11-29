@@ -48,6 +48,8 @@ int main() {
     require(parse({"syzygy", "-s", "-quic"}).quic, "QUIC shortcut");
     require(parse({"syzygy", "-status"}).status, "Status shortcut");
     require(parse({"syzygy", "-stop"}).stop, "Stop shortcut");
+    rejects([] { parse({"syzygy", "-status", "-stop"}); }, "Status and stop are mutually exclusive");
+    rejects([] { parse({"syzygy", "-stop", "-status"}); }, "Stop and status are mutually exclusive");
     require(parse({"syzygy", "-s", "-foreground"}).foreground, "Foreground shortcut");
     const auto automatic = parse({"syzygy", "-s", "-auto", "encoder=vaapi", "capture=kwin"});
     require(automatic.start && automatic.automatic && automatic.encoder_override && automatic.capture_override && automatic.arguments == std::vector<std::string>({

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from aioquic.asyncio import connect, serve
 from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.quic.configuration import QuicConfiguration
-from aioquic.quic.events import HandshakeCompleted, StreamDataReceived, DatagramFrameReceived, ConnectionTerminated
+from aioquic.quic.events import HandshakeCompleted, StreamDataReceived, DatagramFrameReceived, ConnectionTerminated, StreamReset, StopSendingReceived
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -29,6 +29,7 @@ DOMAIN = b'Syzygy QUIC client authentication v1\x00'
 FRAGMENT = struct.Struct('!HIHH')
 MAX_PACKET = 65507
 MAX_BUFFER = 262144
+TCP_STREAM_ERROR = 0x102
 
 
 def valid_certificate(cert):
@@ -172,11 +173,29 @@ class Tunnel(QuicConnectionProtocol):
             elif isinstance(event, StreamDataReceived):
                 if event.stream_id % 4 != 0:
                     raise RuntimeError('Unsupported stream')
+                if self.kinds.get(event.stream_id) == 'closing':
+                    if event.end_stream:
+                        self.close_tcp_stream(event.stream_id)
+                    return
                 buf = self.buffers.setdefault(event.stream_id, bytearray())
                 buf.extend(event.data)
                 if len(buf) > MAX_BUFFER:
                     raise RuntimeError('Stream buffer limit')
-                self.process(event.stream_id, event.end_stream)
+                try:
+                    self.process(event.stream_id, event.end_stream)
+                except OSError:
+                    if self.kinds.get(event.stream_id) != 'tcp':
+                        raise
+                    self.abort_tcp_stream(event.stream_id, receive_ended=event.end_stream)
+            elif isinstance(event, (StreamReset, StopSendingReceived)):
+                stream = event.stream_id
+                kind = self.kinds.get(stream)
+                if kind == 'closing' and isinstance(event, StreamReset):
+                    self.close_tcp_stream(stream)
+                elif kind in ('pending', 'tcp'):
+                    self.abort_tcp_stream(stream, receive_ended=isinstance(event, StreamReset))
+                elif kind is None and stream != 0 and isinstance(event, StreamReset):
+                    self.buffers.pop(stream, None)
             elif isinstance(event, DatagramFrameReceived):
                 if self.authorized:
                     result = self.fragments.receive(event.data)
@@ -251,12 +270,12 @@ class Tunnel(QuicConnectionProtocol):
             if ended or stream in self.ended_streams:
                 self.ended_streams.discard(stream)
                 self.quic_read_ended.add(stream)
-                if stream in self.tcp_read_ended or writer.is_closing():
+                if stream in self.tcp_read_ended:
                     self.close_tcp_stream(stream)
-                elif writer.can_write_eof():
+                elif not writer.is_closing() and writer.can_write_eof():
                     writer.write_eof()
                 else:
-                    self.close_tcp_stream(stream)
+                    self.abort_tcp_stream(stream)
 
     def authentication(self, message):
         if self.server:
@@ -361,10 +380,16 @@ class Tunnel(QuicConnectionProtocol):
     async def open_tcp(self, stream, port):
         try:
             reader, writer = await asyncio.open_connection('127.0.0.1', port, local_addr=(self.local, 0))
+            if self.kinds.get(stream) != 'pending':
+                writer.close()
+                return
             self.writers[stream] = writer
             self.kinds[stream] = 'tcp'
             self.process(stream, stream in self.ended_streams)
             await self.pump(reader, stream)
+        except OSError:
+            if self.kinds.get(stream) in ('pending', 'tcp'):
+                self.abort_tcp_stream(stream)
         except Exception as error:
             self.ended_streams.discard(stream)
             self.fail(str(error) or type(error).__name__)
@@ -376,10 +401,29 @@ class Tunnel(QuicConnectionProtocol):
         self.line(stream, {'kind': 'tcp', 'port': port})
         try:
             await self.pump(reader, stream)
+        except OSError:
+            if self.kinds.get(stream) == 'tcp':
+                self.abort_tcp_stream(stream)
         except Exception as error:
             self.fail(str(error) or type(error).__name__)
 
+    def abort_tcp_stream(self, stream, receive_ended=False):
+        receive_ended = receive_ended or stream in self.ended_streams or stream in self.quic_read_ended
+        self._quic.reset_stream(stream, TCP_STREAM_ERROR)
+        if not receive_ended:
+            self._quic.stop_stream(stream, TCP_STREAM_ERROR)
+        writer = self.writers.get(stream)
+        if writer:
+            writer.transport.abort()
+        self.close_tcp_stream(stream)
+        if not receive_ended:
+            # Ignore data already in flight until the peer acknowledges with FIN or RESET_STREAM.
+            self.kinds[stream] = 'closing'
+        self.transmit()
+
     def close_tcp_stream(self, stream):
+        self.buffers.pop(stream, None)
+        self.kinds.pop(stream, None)
         self.ended_streams.discard(stream)
         self.tcp_read_ended.discard(stream)
         self.quic_read_ended.discard(stream)
@@ -388,28 +432,25 @@ class Tunnel(QuicConnectionProtocol):
             writer.close()
 
     async def pump(self, reader, stream):
-        completed_cleanly = False
-        try:
-            while self.still_authorized():
-                data = await reader.read(16384)
-                if not data:
-                    break
-                sender = self._quic._streams[stream].sender
-                if sender._buffer_stop - sender._buffer_start > MAX_BUFFER:
-                    raise RuntimeError('Reliable stream queue limit')
-                self._quic.send_stream_data(stream, data)
-                self.transmit()
-            self._quic.send_stream_data(stream, b'', end_stream=True)
+        while self.still_authorized():
+            data = await reader.read(16384)
+            if stream not in self.writers:
+                return
+            if not data:
+                break
+            sender = self._quic._streams[stream].sender
+            if sender._buffer_stop - sender._buffer_start > MAX_BUFFER:
+                raise RuntimeError('Reliable stream queue limit')
+            self._quic.send_stream_data(stream, data)
             self.transmit()
-            completed_cleanly = self.still_authorized()
-        finally:
-            if completed_cleanly:
-                self.tcp_read_ended.add(stream)
-                writer = self.writers.get(stream)
-                if stream in self.quic_read_ended or writer is None or writer.is_closing():
-                    self.close_tcp_stream(stream)
-            else:
-                self.close_tcp_stream(stream)
+        if not self.still_authorized():
+            self.close_tcp_stream(stream)
+            return
+        self._quic.send_stream_data(stream, b'', end_stream=True)
+        self.transmit()
+        self.tcp_read_ended.add(stream)
+        if stream in self.quic_read_ended:
+            self.close_tcp_stream(stream)
 
     def cleanup(self):
         self.deadline.cancel()
