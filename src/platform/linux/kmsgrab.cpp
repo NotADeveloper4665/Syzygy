@@ -1493,6 +1493,11 @@ namespace platf {
         return disp;
       }
 
+      if (::config::sandybridge_pascal_profile && hwdevice_type == mem_type_e::cuda) {
+        BOOST_LOG(error) << "Strict Pascal profile rejects KMS system-memory fallback"sv;
+        return nullptr;
+      }
+      BOOST_LOG(warning) << "KMS VRAM capture failed; falling back to system memory"sv;
       // In the case of failure, attempt the old method for VAAPI
     }
 
