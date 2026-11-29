@@ -47,7 +47,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             server_options = SimpleNamespace(base=base, state=str(state))
             config = QuicConfiguration(is_client=False, alpn_protocols=[sq.ALPN], max_datagram_frame_size=65536)
             config.load_cert_chain(hostcert, hostkey)
-            server = await serve('127.0.0.1', 0, configuration=config, create_protocol=lambda *a, **kw: sq.Tunnel(*a, options=server_options, **kw))
+            hosts = []
+
+            def create_host(*args, **kwargs):
+                tunnel = sq.Tunnel(*args, options=server_options, **kwargs)
+                hosts.append(tunnel)
+                return tunnel
+
+            server = await serve('127.0.0.1', 0, configuration=config, create_protocol=create_host)
             port = server._transport.get_extra_info('sockname')[1]
             transports=[]
             for p in (base+9,base+10,base+11):
@@ -64,6 +71,20 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             try:
                 async with connect('127.0.0.1', port, configuration=conf,create_protocol=lambda *a, **kw: sq.Tunnel(*a,options=client_options,**kw)) as tunnel:
                     await asyncio.wait_for(tunnel.ready, 5)
+                    # Only RTSP has a local backend. Refused HTTPS must leave the tunnel usable.
+                    reader, writer = await asyncio.open_connection(client_options.local, base-5)
+                    try:
+                        self.assertEqual(await asyncio.wait_for(reader.read(), 3), b'')
+                    except ConnectionResetError:
+                        pass
+                    finally:
+                        writer.close()
+                        try:
+                            await writer.wait_closed()
+                        except ConnectionResetError:
+                            pass
+                    self.assertTrue(tunnel.authorized)
+                    self.assertTrue(hosts[0].authorized)
                     # Sequential HTTPS/RTSP requests must not exhaust the active-stream cap.
                     for request in range(20):
                         reader, writer=await asyncio.open_connection(client_options.local,base+21)
@@ -81,6 +102,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await asyncio.wait_for(reader.read(), 3), b'HALFCLOSE')
                     writer.close()
                     await writer.wait_closed()
+                    async def wait_for_tcp_cleanup():
+                        while any(p.kinds.keys() - {p.control} for p in (tunnel, hosts[0])):
+                            await asyncio.sleep(.01)
+
+                    await asyncio.wait_for(wait_for_tcp_cleanup(), 3)
+                    for protocol in (tunnel, hosts[0]):
+                        self.assertFalse(protocol.buffers.keys() - {0, protocol.control})
+                        self.assertFalse(protocol.writers)
                     for p in (base+9,base+10,base+11):
                         loop=asyncio.get_running_loop()
                         import socket

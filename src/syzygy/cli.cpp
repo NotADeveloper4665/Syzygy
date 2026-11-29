@@ -57,6 +57,9 @@ namespace syzygy {
         options.arguments.emplace_back(arg);
       }
     }
+    if (options.status && options.stop) {
+      throw std::invalid_argument("Use -status and -stop separately");
+    }
     if (options.tails) options.arguments.emplace_back("tails_pairing=enabled");
     if (options.headless) {
       if (options.virtual_display) throw std::invalid_argument("Use -headless separately from -virtual");
