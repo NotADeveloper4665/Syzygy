@@ -142,6 +142,7 @@ namespace portal {
     struct spa_hook stream_listener;
     struct spa_video_info format;
     struct pw_buffer *current_buffer;
+    bool frame_pending = false;
     uint64_t drm_format;
   };
 
@@ -835,7 +836,8 @@ namespace portal {
       pw_thread_loop_lock(loop);
       img->data = nullptr;
 
-      if (stream_data.current_buffer) {
+      if (stream_data.current_buffer && stream_data.frame_pending) {
+        stream_data.frame_pending = false;
         struct spa_buffer *buf;
         buf = stream_data.current_buffer->buffer;
         if (buf->datas[0].chunk->size != 0) {
@@ -953,12 +955,14 @@ namespace portal {
         pw_stream_queue_buffer(d->stream, d->current_buffer);
       }
       d->current_buffer = b;
+      d->frame_pending = true;
     }
 
     static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
 
       d->current_buffer = nullptr;
+      d->frame_pending = false;
 
       if (param == nullptr || id != SPA_PARAM_Format) {
         return;
@@ -999,7 +1003,7 @@ namespace portal {
         buffer_types |= 1 << SPA_DATA_DmaBuf;
       } else {
         BOOST_LOG(info) << "using memory buffers"sv;
-        buffer_types |= 1 << SPA_DATA_MemPtr;
+        buffer_types |= (1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd);
       }
 
       // Ack the buffer type
@@ -1156,10 +1160,10 @@ namespace portal {
           case platf::capture_e::interrupted:
             return status;
           case platf::capture_e::timeout:
-            push_captured_image_cb(std::move(img_out), false);
+            if (!push_captured_image_cb(std::move(img_out), false)) return platf::capture_e::ok;
             break;
           case platf::capture_e::ok:
-            push_captured_image_cb(std::move(img_out), true);
+            if (!push_captured_image_cb(std::move(img_out), true)) return platf::capture_e::ok;
             break;
           default:
             BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
@@ -1264,11 +1268,8 @@ namespace portal {
       if (!egl_display) {
         // A software-rendered private compositor may expose only SHM buffers.
         // Capture still works through PipeWire and FFmpeg's memory upload path.
-        if (config::video.capture == "kwin") {
-          BOOST_LOG(info) << "Headless capture using shared-memory buffers (DMA-BUF unavailable)"sv;
-          return 0;
-        }
-        return -1;
+        BOOST_LOG(info) << "Portal capture using shared-memory buffers (DMA-BUF unavailable)"sv;
+        return 0;
       }
 
       // Detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
