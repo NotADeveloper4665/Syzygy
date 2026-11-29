@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from datetime import datetime, timedelta, timezone
 from aioquic.asyncio import serve, connect
 from aioquic.quic.configuration import QuicConfiguration
@@ -163,6 +164,23 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(process.wait(), 5)
                 tcp.close()
                 await tcp.wait_closed()
+
+    async def test_client_exits_on_tunnel_disconnect(self):
+        ready = asyncio.get_running_loop().create_future()
+        ready.set_result(True)
+
+        async def wait_closed():
+            await asyncio.sleep(0)
+
+        with patch.object(sq, 'connect') as connect, \
+                patch.object(sq, 'QuicConfiguration'), \
+                patch.object(asyncio.get_running_loop(), 'add_signal_handler'):
+            tunnel = connect.return_value.__aenter__.return_value
+            tunnel.ready = ready
+            tunnel.wait_closed = AsyncMock(side_effect=wait_closed)
+            options = SimpleNamespace(command='client', host='127.0.0.1', port=48020, cert=None, key=None)
+            self.assertEqual(await asyncio.wait_for(sq.main_async(options), 1), 3)
+            tunnel.wait_closed.assert_awaited_once()
 
     def test_reassembly_limits_reordering(self):
         r=sq.Reassembly()

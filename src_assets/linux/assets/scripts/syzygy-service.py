@@ -135,10 +135,11 @@ def supervise(path, binary, arguments):
             if not raw:
                 break
             line = raw.decode('utf-8', errors='replace').rstrip()
+            was_ready = monitor.ready
             safe = monitor.consume(line)
             if safe is not None:
                 logger.info(safe)
-            if time.monotonic() - updated_at >= 0.25 or "SYZYGY_SESSION_" in line:
+            if monitor.ready != was_ready or time.monotonic() - updated_at >= 0.25 or "SYZYGY_SESSION_" in line:
                 save(path, dict(state, **monitor.fields()))
                 updated_at = time.monotonic()
         code = process.wait()

@@ -35,6 +35,33 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(monitor.consume('Syzygy pairing phrase: acorn birch maple ocean river velvet'))
         self.assertIsNotNone(monitor.consume('failed to open the render device because missing'))
 
+    def test_readiness_is_saved_when_child_goes_quiet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = root / 'fake-server'
+            fake.write_text(
+                '#!/usr/bin/env python3\nimport time\n'
+                'print("Starting up\\nConfiguration UI available", flush=True)\n'
+                'time.sleep(30)\n'
+            )
+            fake.chmod(0o700)
+            process = subprocess.Popen(
+                [sys.executable, str(SCRIPT), 'run', '--binary', str(fake)],
+                env=dict(os.environ, XDG_STATE_HOME=directory),
+            )
+            try:
+                status = root / 'syzygy/service/status.json'
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    if status.exists() and json.loads(status.read_text())['ready']:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail('Readiness was never saved while the child was running')
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+
     @unittest.skipIf(int(Path("/proc/self/stat").read_text().split()[0]) != os.getpid(),
                      "Sandbox PID namespace differs from its mounted /proc; lifecycle runs in CI")
     def test_background_lifecycle_and_single_instance(self):
