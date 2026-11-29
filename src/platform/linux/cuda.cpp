@@ -135,7 +135,7 @@ namespace cuda {
 
       auto cuda_ctx = (AVCUDADeviceContext *) hwframe_ctx->device_ctx->hwctx;
 
-      stream = make_stream();
+      stream = make_stream(config::sandybridge_pascal_profile ? CU_STREAM_NON_BLOCKING : CU_STREAM_DEFAULT);
       if (!stream) {
         return -1;
       }
@@ -360,7 +360,7 @@ namespace cuda {
 
       auto cuda_ctx = (AVCUDADeviceContext *) hw_frames_ctx->device_ctx->hwctx;
 
-      stream = make_stream();
+      stream = make_stream(config::sandybridge_pascal_profile ? CU_STREAM_NON_BLOCKING : CU_STREAM_DEFAULT);
       if (!stream) {
         return -1;
       }
@@ -398,6 +398,7 @@ namespace cuda {
         rgb = std::move(*rgb_opt);
       }
 
+      if (!rgb) return -1;
       // Perform the color conversion and scaling in GL
       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0]);
       sws.convert(nv12->buf);
@@ -420,7 +421,7 @@ namespace cuda {
         cpy.WidthInBytes = (frame->width * fmt_desc->comp[i].step) >> (i ? fmt_desc->log2_chroma_w : 0);
         cpy.Height = frame->height >> (i ? fmt_desc->log2_chroma_h : 0);
 
-        CU_CHECK_IGNORE(cdf->cuMemcpy2DAsync(&cpy, stream.get()), "Couldn't copy texture to CUDA frame");
+        CU_CHECK(cdf->cuMemcpy2DAsync(&cpy, stream.get()), "Couldn't copy texture to CUDA frame");
       }
 
       // Unmap the textures to allow modification from GL again
