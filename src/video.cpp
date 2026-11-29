@@ -1926,6 +1926,10 @@ namespace video {
     std::unique_ptr<platf::avcodec_encode_device_t> encode_device_final;
 
     if (!encode_device->data) {
+      if (config::sandybridge_pascal_profile && encoder.name == "nvenc") {
+        BOOST_LOG(error) << "Strict Pascal profile rejects CPU video conversion"sv;
+        return nullptr;
+      }
       if (hardware) {
         BOOST_LOG(warning) << "Video conversion path: CPU scaling/color conversion followed by hardware frame upload"sv;
       } else {
