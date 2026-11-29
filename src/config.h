@@ -293,6 +293,7 @@ namespace config {
   };
 
   extern video_t video;
+  extern bool sandybridge_pascal_profile;
   extern audio_t audio;
   extern stream_t stream;
   extern nvhttp_t nvhttp;
