@@ -1220,7 +1220,9 @@ namespace portal {
     void query_dmabuf_formats(EGLDisplay egl_display, query_dmabuf_formats_fn query_formats, query_dmabuf_modifiers_fn query_modifiers) {
       EGLint num_dmabuf_formats = 0;
       std::array<EGLint, MAX_DMABUF_FORMATS> dmabuf_formats = {0};
-      query_formats(egl_display, MAX_DMABUF_FORMATS, dmabuf_formats.data(), &num_dmabuf_formats);
+      if (!query_formats(egl_display, MAX_DMABUF_FORMATS, dmabuf_formats.data(), &num_dmabuf_formats)) {
+        return;
+      }
 
       if (num_dmabuf_formats > MAX_DMABUF_FORMATS) {
         BOOST_LOG(warning) << "Some DMA-BUF formats are being ignored"sv;
@@ -1237,8 +1239,9 @@ namespace portal {
 
         EGLint num_modifiers = 0;
         std::array<EGLuint64KHR, MAX_DMABUF_MODIFIERS> mods = {0};
-        EGLBoolean external_only;
-        query_modifiers(egl_display, dmabuf_formats[i], MAX_DMABUF_MODIFIERS, mods.data(), &external_only, &num_modifiers);
+        if (!query_modifiers(egl_display, dmabuf_formats[i], MAX_DMABUF_MODIFIERS, mods.data(), nullptr, &num_modifiers)) {
+          continue;
+        }
 
         if (num_modifiers > MAX_DMABUF_MODIFIERS) {
           BOOST_LOG(warning) << "Some DMA-BUF modifiers are being ignored"sv;
