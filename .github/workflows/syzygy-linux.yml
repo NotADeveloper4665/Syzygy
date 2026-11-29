@@ -1,7 +1,7 @@
 name: Syzygy Linux build and key checks
 on:
   push:
-    branches: [main]
+    branches: [main, perf/sandybridge-pascal-optimizations]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -136,7 +136,7 @@ jobs:
               wget -q -O /tmp/cuda.run https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_575.57.08_linux.run
               sh /tmp/cuda.run --silent --toolkit --override --toolkitpath=/opt/cuda
               rm /tmp/cuda.run
-              cmake -S /src -B /src/build-fedora -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              cmake -S /src -B /src/build-fedora -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-march=sandybridge -DCMAKE_CXX_FLAGS=-march=sandybridge \
                 -DCMAKE_INSTALL_PREFIX=/usr -DSUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14 -DCMAKE_CUDA_ARCHITECTURES=61 -DSUNSHINE_ENABLE_TRAY=OFF -DBUILD_TESTS=OFF \
                 -DSUNSHINE_ASSETS_DIR=/usr/share/syzygy -DSUNSHINE_EXECUTABLE_PATH=/usr/bin/syzygy
               cmake --build /src/build-fedora --parallel 2
