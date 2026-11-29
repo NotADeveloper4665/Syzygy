@@ -447,7 +447,16 @@ async def main_async(options):
             async with connect(options.host, options.port, configuration=configuration, create_protocol=factory) as tunnel:
                 await asyncio.wait_for(tunnel.ready, 5)
                 print('SYZYGY_QUIC_READY', flush=True)
-                await done.wait()
+                shutdown = asyncio.create_task(done.wait())
+                disconnected = asyncio.create_task(tunnel.wait_closed())
+                try:
+                    await asyncio.wait((shutdown, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                    if not done.is_set():
+                        raise ConnectionError('QUIC tunnel closed')
+                finally:
+                    shutdown.cancel()
+                    disconnected.cancel()
+                    await asyncio.gather(shutdown, disconnected, return_exceptions=True)
         except (ConnectionError, asyncio.TimeoutError):
             print('QUIC unavailable', file=sys.stderr)
             return 3
