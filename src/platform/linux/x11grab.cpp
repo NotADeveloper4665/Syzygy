@@ -741,6 +741,11 @@ namespace platf {
       return nullptr;
     }
 
+    if (::config::sandybridge_pascal_profile && hwdevice_type == mem_type_e::cuda) {
+      BOOST_LOG(error) << "Strict Pascal profile rejects X11 host-memory capture; use NvFBC or KMS"sv;
+      return nullptr;
+    }
+    BOOST_LOG(warning) << "X11 capture uses system-memory staging"sv;
     // Attempt to use shared memory X11 to avoid copying the frame
     auto shm_disp = std::make_shared<shm_attr_t>(hwdevice_type);
 
