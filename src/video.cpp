@@ -1916,6 +1916,11 @@ namespace video {
     std::unique_ptr<platf::avcodec_encode_device_t> encode_device_final;
 
     if (!encode_device->data) {
+      if (hardware) {
+        BOOST_LOG(warning) << "Video conversion path: CPU scaling/color conversion followed by hardware frame upload"sv;
+      } else {
+        BOOST_LOG(info) << "Video conversion path: CPU scaling/color conversion and software frames"sv;
+      }
       auto software_encode_device = std::make_unique<avcodec_software_encode_device_t>();
 
       if (software_encode_device->init(width, height, frame.get(), sw_fmt, hardware)) {
@@ -1925,6 +1930,7 @@ namespace video {
 
       encode_device_final = std::move(software_encode_device);
     } else {
+      BOOST_LOG(info) << "Video conversion path: platform-native conversion device"sv;
       encode_device_final = std::move(encode_device);
     }
 
