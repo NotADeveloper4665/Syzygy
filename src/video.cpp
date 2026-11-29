@@ -3,8 +3,10 @@
  * @brief Definitions for video.
  */
 // standard includes
+#include <algorithm>
 #include <atomic>
 #include <bitset>
+#include <limits>
 #include <list>
 #include <thread>
 
@@ -1426,12 +1428,18 @@ namespace video {
     bool bitrateChanged = false;
     if (session.wan && session.wan->enabled && session.wan->runtime_bitrate.load()) {
       const auto bitrate = int64_t(session.wan->bitrate_kbps.load()) * 1000;
-      bitrateChanged = ctx->bit_rate != bitrate;
-      ctx->bit_rate = bitrate;
-      ctx->rc_max_rate = bitrate;
-      ctx->rc_min_rate = bitrate;
-      if (session.wan->enabled && ctx->rc_buffer_size > 0)
-        ctx->rc_buffer_size = static_cast<int>(bitrate / std::max(1, ctx->framerate.num));
+      if (bitrate > 0) {
+        bitrateChanged = ctx->bit_rate != bitrate;
+        ctx->bit_rate = bitrate;
+        ctx->rc_max_rate = bitrate;
+        ctx->rc_min_rate = bitrate;
+        if (ctx->rc_buffer_size > 0) {
+          const auto den = std::max(1, ctx->framerate.den);
+          const auto num = std::max(1, ctx->framerate.num);
+          const auto buf = bitrate * den / num;
+          ctx->rc_buffer_size = static_cast<int>(std::clamp<int64_t>(buf, 1, std::numeric_limits<int>::max()));
+        }
+      }
     }
     auto &sps = session.sps;
     auto &vps = session.vps;

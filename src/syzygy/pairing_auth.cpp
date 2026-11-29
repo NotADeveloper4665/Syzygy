@@ -8,7 +8,7 @@
 
 namespace syzygy {
   namespace {
-    constexpr std::string_view domain = "Syzygy pairing v1\0";
+    constexpr std::string_view domain = "Syzygy pairing v1";
 
     void append_u32(std::string &out, uint32_t value) {
       for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<char>(value >> shift));

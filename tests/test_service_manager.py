@@ -32,6 +32,8 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(monitor.errors), 10)
         self.assertIsNone(monitor.consume('Sensitive pairing phrase: keep private'))
         self.assertIsNone(monitor.consume('acorn-birch-maple-ocean-river-velvet'))
+        self.assertIsNone(monitor.consume('Syzygy pairing phrase: acorn birch maple ocean river velvet'))
+        self.assertIsNotNone(monitor.consume('failed to open the render device because missing'))
 
     @unittest.skipIf(int(Path("/proc/self/stat").read_text().split()[0]) != os.getpid(),
                      "Sandbox PID namespace differs from its mounted /proc; lifecycle runs in CI")
