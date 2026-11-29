@@ -708,9 +708,17 @@ namespace stream {
         }
 
         // packets = parity_shards + data_shards
-        rs_t rs {reed_solomon_new(data_shards, parity_shards)};
-
-        reed_solomon_encode(rs.get(), shards_p.begin(), nr_shards, blocksize);
+        // The video broadcast thread processes FEC blocks serially. Keep the last
+        // matrix per thread rather than rebuilding it for every equal-sized block.
+        thread_local rs_t cached_rs {nullptr};
+        thread_local size_t cached_data = 0;
+        thread_local size_t cached_parity = 0;
+        if (!cached_rs || cached_data != data_shards || cached_parity != parity_shards) {
+          cached_rs.reset(reed_solomon_new(data_shards, parity_shards));
+          cached_data = data_shards;
+          cached_parity = parity_shards;
+        }
+        reed_solomon_encode(cached_rs.get(), shards_p.begin(), nr_shards, blocksize);
       }
 
       return {
