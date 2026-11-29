@@ -816,7 +816,8 @@ namespace portal {
           }
         }
 
-        // Add fallback for memptr
+        // Strict profile only offers DMA-BUF formats for CUDA.
+        if (!(config::sandybridge_pascal_profile && mem_type == platf::mem_type_e::cuda))
         for (const auto &fmt : format_map) {
           if (fmt.fourcc == 0) {
             break;
@@ -851,7 +852,7 @@ namespace portal {
               img_descriptor->sd.pitches[i] = buf->datas[i].chunk->stride;
               img_descriptor->sd.offsets[i] = buf->datas[i].chunk->offset;
             }
-          } else {
+          } else if (!config::sandybridge_pascal_profile) {
             auto *snapshot = static_cast<portal_img_t *>(img);
             const auto &plane = buf->datas[0];
             const auto &chunk = *plane.chunk;
@@ -1185,6 +1186,10 @@ namespace portal {
           // Display GPU is NVIDIA - can use DMA-BUF directly
           return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
         } else {
+          if (config::sandybridge_pascal_profile) {
+            BOOST_LOG(error) << "Strict Pascal profile requires NVIDIA DMA-BUF capture"sv;
+            return nullptr;
+          }
           // Hybrid system (Intel display + NVIDIA encode) - use memory buffer path
           // DMA-BUFs from Intel GPU cannot be imported into CUDA
           return cuda::make_avcodec_encode_device(width, height, false);
