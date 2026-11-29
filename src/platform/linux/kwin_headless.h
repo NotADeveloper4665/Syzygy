@@ -27,7 +27,11 @@ namespace syzygy::headless {
     static kwin_session &instance() { static kwin_session session; return session; }
     bool start() {
       std::scoped_lock lock(mutex);
-      if (display) return node != 0 && !failed;
+      if (display) {
+        drain_events_locked();
+        if (node != 0 && !failed) return true;
+        close();
+      }
       if (!active()) return false;
       display = wl_display_connect(nullptr);
       if (!display) { std::cerr << "Syzygy headless: cannot connect to private Wayland display\n"; return false; }
@@ -95,6 +99,7 @@ namespace syzygy::headless {
         }
       } else {
         wl_display_cancel_read(display);
+        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) failed.store(true);
       }
     }
     void close() {
