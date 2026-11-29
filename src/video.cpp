@@ -1839,6 +1839,16 @@ namespace video {
         }
       }
 
+      if (config::sandybridge_pascal_profile && encoder.name == "nvenc") {
+        ctx->max_b_frames = 0;
+        av_dict_set(&options, "rc-lookahead", "0", 0);
+        av_dict_set(&options, "spatial-aq", "0", 0);
+        av_dict_set(&options, "temporal-aq", "0", 0);
+        av_dict_set(&options, "weighted_pred", "0", 0);
+        av_dict_set(&options, "multipass", "disabled", 0);
+        av_dict_set(&options, "zerolatency", "1", 0);
+      }
+
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
