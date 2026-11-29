@@ -971,18 +971,28 @@ std::string get_local_ip_for_gateway() {
 #ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
       BOOST_LOG(info) << "Screencasting with XDG desktop portal (PipeWire)"sv;
-      return portal_display(hwdevice_type, display_name, config);
+      if (auto result = portal_display(hwdevice_type, display_name, config)) return result;
+      if (!config::video.capture.empty() || config::video.portal_virtual_display) return nullptr;
+      BOOST_LOG(warning) << "Portal capture initialization failed; trying available fallback backends"sv;
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
-      return kms_display(hwdevice_type, display_name, config);
+      auto fallback_names = kms_display_names(hwdevice_type);
+      const auto &kms_name = config::video.capture.empty() && !fallback_names.empty() ? fallback_names.front() : display_name;
+      if (auto result = kms_display(hwdevice_type, kms_name, config)) return result;
+      if (!config::video.capture.empty()) return nullptr;
+      BOOST_LOG(warning) << "KMS capture initialization failed"sv;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
+      if (window_system == window_system_e::WAYLAND && config::video.capture.empty()) {
+        BOOST_LOG(warning) << "Skipping XWayland-only fallback for full desktop capture"sv;
+        return nullptr;
+      }
       return x11_display(hwdevice_type, display_name, config);
     }
 #endif
@@ -1051,7 +1061,7 @@ std::string get_local_ip_for_gateway() {
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if ((config::video.capture.empty() && sources.none()) || config::video.capture == "kms") {
+    if (config::video.capture.empty() || config::video.capture == "kms") {
       if (verify_kms()) {
         sources[source::KMS] = true;
       }
