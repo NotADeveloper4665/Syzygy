@@ -1378,6 +1378,9 @@ namespace stream {
       }
 
       const auto dequeued_at = std::chrono::steady_clock::now();
+      const auto queue_age = packet->sender_queue_entered_at ?
+        std::chrono::duration_cast<std::chrono::microseconds>(dequeued_at - *packet->sender_queue_entered_at) :
+        std::chrono::microseconds::zero();
       if (packet->sender_queue_entered_at) {
         const auto queue_wait = dequeued_at - *packet->sender_queue_entered_at;
         const auto queue_wait_ms = std::chrono::duration<double, std::milli>(queue_wait).count();
@@ -1565,6 +1568,15 @@ namespace stream {
           ratecontrol_packets_in_1ms = std::max<size_t>(1, pacer.wire_kbps / (wire_packet_bytes * 8));
         }
         const bool shared_sender = stream::session::active_count() > 1;
+        const auto active_bitrate = wan && wan->enabled && wan->runtime_bitrate.load() ?
+          wan->bitrate_kbps.load() : session->config.monitor.bitrate;
+        const syzygy::udp_frame_pacer standard_pacer(active_bitrate, session->config.monitor.framerate,
+          frame_shards * wire_packet_bytes, wire_packet_bytes, queue_age, shared_sender);
+        const auto packet_offset = [&](uint64_t sent) -> std::chrono::nanoseconds {
+          if (pacedWan) return pacer.offset(sent);
+          if (!shared_sender) return standard_pacer.offset(sent);
+          return std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) * sent / ratecontrol_packets_in_1ms;
+        };
         const size_t send_batch_size = pacedWan ? 1 :
           syzygy::udp_batch_packets(wire_packet_bytes, frame_shards, shared_sender);
 
@@ -1672,13 +1684,7 @@ namespace stream {
               // to account for the last send_batch() of the previous frame.
               if (pacedWan || !shared_sender || ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms ||
                   ratecontrol_frame_packets_sent == 0) {
-                auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
-
-                if (pacedWan) {
-                  due = ratecontrol_frame_start + pacer.offset(ratecontrol_frame_packets_sent);
-                }
+                auto due = ratecontrol_frame_start + packet_offset(ratecontrol_frame_packets_sent);
                 auto now = std::chrono::steady_clock::now();
                 // Measure the original missed deadline, then shift the schedule
                 // forward to prevent overdue batches from being sent together.
@@ -1757,13 +1763,7 @@ namespace stream {
           }
 
           // remember this in case the next frame comes immediately
-          ratecontrol_next_frame_start = ratecontrol_frame_start +
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                                           ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
-
-          if (pacedWan) {
-            ratecontrol_next_frame_start = ratecontrol_frame_start + pacer.offset(ratecontrol_frame_packets_sent);
-          }
+          ratecontrol_next_frame_start = ratecontrol_frame_start + packet_offset(ratecontrol_frame_packets_sent);
 
           frame_network_latency_logger.second_point_now_and_log();
 
