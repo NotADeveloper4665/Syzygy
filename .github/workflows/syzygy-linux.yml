@@ -131,13 +131,14 @@ jobs:
                 -pthread -o /tmp/headless-capture-smoke
               timeout 90s runuser -u syzygy-ci -- env SYZYGY_HEADLESS_SIZE=640x480 LIBGL_ALWAYS_SOFTWARE=1 QT_LOGGING_RULES="kwin_core.debug=true;KWIN_UTILS.debug=true" \
                 python3 /src/src_assets/linux/assets/scripts/syzygy-headless.py --binary /tmp/headless-capture-smoke
-              # CUDA 12.9 supports Pascal and requires a supported host compiler.
-              dnf install -y clang
+              # CUDA 12.9 supports Pascal and Clang through version 19.
+              dnf install -y clang19
+              /usr/bin/clang++-19 --version
               wget -q -O /tmp/cuda.run https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_575.57.08_linux.run
               sh /tmp/cuda.run --silent --toolkit --override --toolkitpath=/opt/cuda
               rm /tmp/cuda.run
               cmake -S /src -B /src/build-fedora -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-march=sandybridge -DCMAKE_CXX_FLAGS=-march=sandybridge \
-                -DCMAKE_INSTALL_PREFIX=/usr -DSUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/clang++ -DCMAKE_CUDA_ARCHITECTURES=61 -DSUNSHINE_ENABLE_TRAY=OFF -DBUILD_TESTS=OFF \
+                -DCMAKE_INSTALL_PREFIX=/usr -DSUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/clang++-19 -DCMAKE_CUDA_ARCHITECTURES=61 -DSUNSHINE_ENABLE_TRAY=OFF -DBUILD_TESTS=OFF \
                 -DSUNSHINE_ASSETS_DIR=/usr/share/syzygy -DSUNSHINE_EXECUTABLE_PATH=/usr/bin/syzygy
               cmake --build /src/build-fedora --parallel 2
               cpack --config /src/build-fedora/CPackConfig.cmake -G RPM
