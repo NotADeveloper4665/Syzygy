@@ -82,10 +82,23 @@ namespace cuda {
 
   using registered_resource_t = util::safe_ptr<CUgraphicsResource_st, unregisterResource>;
 
+#ifndef SYZYGY_CUDA_GL_ONLY
   class img_t: public platf::img_t {
   public:
     tex_t tex;
   };
+
+#endif
+#ifdef SYZYGY_CUDA_GL_ONLY
+  void freeCudaStream_t::operator()(cudaStream_t ptr) {
+    if (ptr) freeStream(reinterpret_cast<CUstream>(ptr));
+  }
+  stream_t make_stream(int flags) {
+    CUstream s = nullptr;
+    if (check(cdf->cuStreamCreate(&s, static_cast<unsigned int>(flags)), "Couldn't create cuda stream: "sv)) return stream_t {};
+    return stream_t {reinterpret_cast<cudaStream_t>(s)};
+  }
+#endif
 
   int init() {
     auto status = cuda_load_functions(&cdf, nullptr);
@@ -100,6 +113,7 @@ namespace cuda {
     return 0;
   }
 
+#ifndef SYZYGY_CUDA_GL_ONLY
   class cuda_t: public platf::avcodec_encode_device_t {
   public:
     int init(int in_width, int in_height) {
@@ -228,6 +242,8 @@ namespace cuda {
       return sws.convert(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(((img_t *) &img)->tex), stream.get());
     }
   };
+
+#endif  // !SYZYGY_CUDA_GL_ONLY
 
   /**
    * @brief Opens the DRM device associated with the CUDA device index.
@@ -480,6 +496,12 @@ namespace cuda {
     int offset_x, offset_y;
   };
 
+#ifdef SYZYGY_CUDA_GL_ONLY
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int, int, bool) {
+    BOOST_LOG(error) << "CUDA host-memory/NvFBC conversion is not built (SYZYGY_CUDA_GL_ONLY); DMA-BUF/EGL capture required"sv;
+    return nullptr;
+  }
+#else
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram) {
     if (init()) {
       return nullptr;
@@ -504,6 +526,8 @@ namespace cuda {
     return cuda;
   }
 
+#endif  // SYZYGY_CUDA_GL_ONLY
+
   /**
    * @brief Create a GL->CUDA encoding device for consuming captured dmabufs.
    * @param width Width of captured frames.
@@ -526,6 +550,16 @@ namespace cuda {
     return cuda;
   }
 
+#ifdef SYZYGY_CUDA_GL_ONLY
+  namespace nvfbc {
+    std::vector<std::string> display_names() { return {}; }
+  }
+}
+namespace platf {
+  std::shared_ptr<display_t> nvfbc_display(mem_type_e, const std::string &, const video::config_t &) { return nullptr; }
+  std::vector<std::string> nvfbc_display_names() { return {}; }
+}
+#else
   namespace nvfbc {
     static PNVFBCCREATEINSTANCE createInstance {};
     static NVFBC_API_FUNCTION_LIST func {NVFBC_VERSION};
@@ -1046,3 +1080,5 @@ namespace platf {
     return display_names;
   }
 }  // namespace platf
+
+#endif  // SYZYGY_CUDA_GL_ONLY
