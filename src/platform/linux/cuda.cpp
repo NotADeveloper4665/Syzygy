@@ -135,7 +135,8 @@ namespace cuda {
 
       auto cuda_ctx = (AVCUDADeviceContext *) hwframe_ctx->device_ctx->hwctx;
 
-      stream = make_stream(config::sandybridge_pascal_profile ? CU_STREAM_NON_BLOCKING : CU_STREAM_DEFAULT);
+      // Preserve implicit ordering with NVENC's legacy default stream.
+      stream = make_stream();
       if (!stream) {
         return -1;
       }
@@ -360,7 +361,8 @@ namespace cuda {
 
       auto cuda_ctx = (AVCUDADeviceContext *) hw_frames_ctx->device_ctx->hwctx;
 
-      stream = make_stream(config::sandybridge_pascal_profile ? CU_STREAM_NON_BLOCKING : CU_STREAM_DEFAULT);
+      // Preserve implicit ordering with NVENC's legacy default stream.
+      stream = make_stream();
       if (!stream) {
         return -1;
       }
@@ -384,10 +386,12 @@ namespace cuda {
       if (descriptor.sequence == 0) {
         // For dummy images, use a blank RGB texture instead of importing a DMA-BUF
         rgb = egl::create_blank(img);
+        rgb_valid = true;
       } else if (descriptor.sequence > sequence) {
         sequence = descriptor.sequence;
 
         rgb = egl::rgb_t {};
+        rgb_valid = false;
 
         auto rgb_opt = egl::import_source(display.get(), descriptor.sd);
 
@@ -396,9 +400,12 @@ namespace cuda {
         }
 
         rgb = std::move(*rgb_opt);
+        rgb_valid = true;
       }
 
-      if (!rgb) return -1;
+      if (!rgb_valid) {
+        return -1;
+      }
       // Perform the color conversion and scaling in GL
       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0]);
       sws.convert(nv12->buf);
@@ -408,6 +415,17 @@ namespace cuda {
       // Map the GL textures to read for CUDA
       CUgraphicsResource resources[2] = {y_res.get(), uv_res.get()};
       CU_CHECK(cdf->cuGraphicsMapResources(2, resources, stream.get()), "Couldn't map GL textures in CUDA");
+
+      struct unmap_guard_t {
+        CUgraphicsResource *res;
+        CUstream s;
+        bool armed = true;
+        ~unmap_guard_t() {
+          if (armed) {
+            check(cdf->cuGraphicsUnmapResources(2, res, s), "Couldn't unmap GL textures from CUDA (cleanup): "sv);
+          }
+        }
+      } unmap_guard {resources, stream.get()};
 
       // Copy from the GL textures to the target CUDA frame
       for (int i = 0; i < 2; i++) {
@@ -425,6 +443,7 @@ namespace cuda {
       }
 
       // Unmap the textures to allow modification from GL again
+      unmap_guard.armed = false;
       CU_CHECK(cdf->cuGraphicsUnmapResources(2, resources, stream.get()), "Couldn't unmap GL textures from CUDA");
       return 0;
     }
@@ -453,6 +472,7 @@ namespace cuda {
 
     std::uint64_t sequence;
     egl::rgb_t rgb;
+    bool rgb_valid = false;
 
     registered_resource_t y_res;
     registered_resource_t uv_res;
