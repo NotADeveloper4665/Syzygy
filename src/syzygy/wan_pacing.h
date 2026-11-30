@@ -6,6 +6,24 @@
 #include <cstdint>
 
 namespace syzygy {
+// Preserve GSO for small frames while limiting large-frame bursts. The shared
+// sender retains its legacy batching when several sessions compete.
+inline size_t udp_batch_packets(size_t packet_bytes, uint64_t frame_packets, bool shared) {
+  if (!packet_bytes) return 1;
+  const size_t budget = shared ? 64 * 1024 : frame_packets > 32 ? 12 * 1024 : 24 * 1024;
+  return std::clamp<size_t>(budget / packet_bytes, 1, 64);
+}
+
+// Rebase the origin, not just the current deadline, so later batches cannot
+// spend accumulated timing debt as an immediate catch-up burst.
+inline bool rebase_udp_deadline(std::chrono::steady_clock::time_point& origin,
+                                std::chrono::steady_clock::time_point due,
+                                std::chrono::steady_clock::time_point now) {
+  if (now - due <= std::chrono::milliseconds(1)) return false;
+  origin += now - due;
+  return true;
+}
+
 inline size_t parity_shards(size_t data, size_t percentage, size_t minimum) {
   return percentage ? std::max((data * percentage + 99) / 100, minimum) : 0;
 }

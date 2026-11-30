@@ -1555,7 +1555,7 @@ namespace stream {
         }
         if (wan) wan->pacing_active.store(pacedWan);
         // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
-        size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
+        size_t ratecontrol_packets_in_1ms = std::max<size_t>(1, std::giga::num * 80 / 100 / 1000 / wire_packet_bytes / 8);
 
         // Send less than 64K in a single batch.
         // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
@@ -1564,11 +1564,9 @@ namespace stream {
         if (pacedWan) {
           ratecontrol_packets_in_1ms = std::max<size_t>(1, pacer.wire_kbps / (wire_packet_bytes * 8));
         }
-        size_t send_batch_size = pacedWan ? 1 : 64 * 1024 / blocksize;
-        // Also don't exceed 64 packets, which can happen when Moonlight requests
-        // unusually small packet size.
-        // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(64, send_batch_size);
+        const bool shared_sender = stream::session::active_count() > 1;
+        const size_t send_batch_size = pacedWan ? 1 :
+          syzygy::udp_batch_packets(wire_packet_bytes, frame_shards, shared_sender);
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
@@ -1672,7 +1670,7 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (pacedWan || ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms ||
+              if (pacedWan || !shared_sender || ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms ||
                   ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
@@ -1682,6 +1680,13 @@ namespace stream {
                   due = ratecontrol_frame_start + pacer.offset(ratecontrol_frame_packets_sent);
                 }
                 auto now = std::chrono::steady_clock::now();
+                // Measure the original missed deadline, then shift the schedule
+                // forward to prevent overdue batches from being sent together.
+                if (!shared_sender && syzygy::rebase_udp_deadline(ratecontrol_frame_start, due, now)) {
+                  pacing_late_logger.collect_and_log(std::chrono::duration<double, std::milli>(now - due).count());
+                  ++udp_late;
+                  due = now;
+                }
                 if (now < due) {
                   timer->sleep_for(due - now);
                 }

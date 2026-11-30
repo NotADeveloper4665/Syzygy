@@ -43,5 +43,17 @@ int main() {
   syzygy::wan_frame_pacer invalid(0, 0, 0, 1008);
   assert(!invalid.fits_frame(1));
   assert(syzygy::parity_shards(10, 0, 2) == 0);
+  assert(syzygy::udp_batch_packets(1500, 10, false) == 16);
+  assert(syzygy::udp_batch_packets(1500, 100, false) == 8);
+  assert(syzygy::udp_batch_packets(1500, 100, true) == 43);
+  assert(syzygy::udp_batch_packets(1, 100, false) == 64);
+  assert(syzygy::udp_batch_packets(65536, 100, false) == 1);
+  assert(syzygy::udp_batch_packets(0, 100, false) == 1);
+  auto epoch = origin;
+  assert(!syzygy::rebase_udp_deadline(epoch, origin + 2ms, origin + 3ms));
+  assert(epoch == origin);
+  assert(syzygy::rebase_udp_deadline(epoch, origin + 2ms, origin + 7ms));
+  assert(epoch == origin + 5ms);
+  assert(epoch + 3ms > origin + 7ms);
   std::cout << "PASS: 5 Mbps pacing remains bounded with real wire overhead and FEC minima\n";
 }
