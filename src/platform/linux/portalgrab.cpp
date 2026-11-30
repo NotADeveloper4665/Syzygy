@@ -143,6 +143,7 @@ namespace portal {
     struct spa_video_info format;
     struct pw_buffer *current_buffer;
     bool frame_pending = false;
+    bool strict_dmabuf = false;
     uint64_t drm_format;
   };
 
@@ -784,15 +785,24 @@ namespace portal {
       pw_core_add_listener(core, &core_listener, &core_events, nullptr);
     }
 
-    void ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+    bool ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
       pw_thread_loop_lock(loop);
+      auto unlock = util::fail_guard([&]() { pw_thread_loop_unlock(loop); });
       if (!stream_data.stream) {
+        stream_data.strict_dmabuf = mem_type == platf::mem_type_e::cuda && config::sandybridge_pascal_profile;
+#ifdef SYZYGY_CUDA_GL_ONLY
+        stream_data.strict_dmabuf = stream_data.strict_dmabuf || mem_type == platf::mem_type_e::cuda;
+#endif
         struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
 
         stream_data.stream = pw_stream_new(core, "Syzygy Video Capture", props);
+        if (!stream_data.stream) {
+          BOOST_LOG(error) << "Failed to create PipeWire stream"sv;
+          return false;
+        }
         pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
 
-        std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
+        std::array<uint8_t, 128 * 1024> buffer;
         struct spa_pod_builder pod_builder = SPA_POD_BUILDER_INIT(buffer.data(), buffer.size());
 
         int n_params = 0;
@@ -817,7 +827,7 @@ namespace portal {
         }
 
         // Strict profile only offers DMA-BUF formats for CUDA.
-        if (!(config::sandybridge_pascal_profile && mem_type == platf::mem_type_e::cuda))
+        if (!stream_data.strict_dmabuf)
         for (const auto &fmt : format_map) {
           if (fmt.fourcc == 0) {
             break;
@@ -826,9 +836,14 @@ namespace portal {
           if (format_param && n_params < MAX_PARAMS) params[n_params++] = format_param;
         }
 
-        pw_stream_connect(stream_data.stream, PW_DIRECTION_INPUT, node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params);
+        if (n_params == 0 || pw_stream_connect(stream_data.stream, PW_DIRECTION_INPUT, node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params) < 0) {
+          BOOST_LOG(error) << "PipeWire capture cannot negotiate a compatible buffer format"sv;
+          pw_stream_destroy(stream_data.stream);
+          stream_data.stream = nullptr;
+          return false;
+        }
       }
-      pw_thread_loop_unlock(loop);
+      return true;
     }
 
     void fill_img(platf::img_t *img) {
@@ -852,7 +867,7 @@ namespace portal {
               img_descriptor->sd.pitches[i] = buf->datas[i].chunk->stride;
               img_descriptor->sd.offsets[i] = buf->datas[i].chunk->offset;
             }
-          } else if (!config::sandybridge_pascal_profile) {
+          } else if (!stream_data.strict_dmabuf) {
             auto *snapshot = static_cast<portal_img_t *>(img);
             const auto &plane = buf->datas[0];
             const auto &chunk = *plane.chunk;
@@ -1135,7 +1150,9 @@ namespace portal {
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
       auto next_frame = std::chrono::steady_clock::now();
 
-      pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
+      if (!pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia)) {
+        return platf::capture_e::error;
+      }
       sleep_overshoot_logger.reset();
 
       while (true) {
