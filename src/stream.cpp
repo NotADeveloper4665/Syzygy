@@ -368,6 +368,7 @@ namespace stream {
       std::string ping_payload;
 
       int lowseq;
+      std::optional<int64_t> last_video_rtp_tick;
       bool awaiting_send_recovery = false;
       std::chrono::steady_clock::time_point next_send_recovery_request {};
       udp::endpoint peer;
@@ -1405,6 +1406,17 @@ namespace stream {
       }
 
       auto lowseq = session->video.lowseq;
+      // Use capture time where available; duplicate frames use the same
+      // steady-clock domain, independent of sender pacing deadlines.
+      const bool frame_is_dupe = !packet->frame_timestamp;
+      using rtp_tick = std::chrono::duration<int64_t, std::ratio<1, 90000>>;
+      const auto sampled_time = packet->frame_timestamp.value_or(dequeued_at);
+      auto ticks = std::chrono::round<rtp_tick>(sampled_time - video_epoch).count();
+      if (session->video.last_video_rtp_tick) {
+        ticks = std::max(ticks, *session->video.last_video_rtp_tick + 1);
+      }
+      session->video.last_video_rtp_tick = ticks;
+      const auto timestamp = static_cast<uint32_t>(ticks);
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
       std::vector<uint8_t> payload_with_replacements;
@@ -1615,16 +1627,6 @@ namespace stream {
           };
 
           size_t next_shard_to_send = 0;
-
-          // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
-          // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
-          bool frame_is_dupe = false;
-          if (!packet->frame_timestamp) {
-            packet->frame_timestamp = ratecontrol_next_frame_start;
-            frame_is_dupe = true;
-          }
-          using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
-          uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
 
           // set FEC info now that we know for sure what our percentage will be for this frame
           for (auto x = 0; x < shards.size(); ++x) {
@@ -2334,6 +2336,7 @@ namespace stream {
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.lowseq = 0;
+      session->video.last_video_rtp_tick.reset();
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
         BOOST_LOG(info) << "Video encryption enabled"sv;
