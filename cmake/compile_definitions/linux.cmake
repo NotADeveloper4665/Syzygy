@@ -10,7 +10,10 @@ endif()
 
 # cuda
 set(CUDA_FOUND OFF)
-if(${SUNSHINE_ENABLE_CUDA})
+if(${SUNSHINE_ENABLE_CUDA} AND SYZYGY_CUDA_GL_ONLY)
+    set(CUDA_FOUND ON)
+    message(STATUS "CUDA GL-only mode: nvcc and the CUDA toolkit are not used")
+elseif(${SUNSHINE_ENABLE_CUDA})
     include(CheckLanguage)
     check_language(CUDA)
 
@@ -65,9 +68,14 @@ if(CUDA_FOUND)
     include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nvfbc")
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/cuda.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/cuda.cu"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/cuda.cpp"
             "${CMAKE_SOURCE_DIR}/third-party/nvfbc/NvFBC.h")
+
+    if(SYZYGY_CUDA_GL_ONLY)
+        add_compile_definitions(SYZYGY_CUDA_GL_ONLY)
+    else()
+        list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/linux/cuda.cu")
+    endif()
 
     add_compile_definitions(SUNSHINE_BUILD_CUDA)
 endif()
