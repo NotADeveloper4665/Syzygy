@@ -39,7 +39,6 @@ namespace cuda {
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y);
 
   int init();
-#endif  // !SYZYGY_CUDA_GL_ONLY
 }  // namespace cuda
 
 typedef struct cudaArray *cudaArray_t;
@@ -126,6 +125,7 @@ namespace cuda {
 
     float scale;
   };
+#endif  // !SYZYGY_CUDA_GL_ONLY
 }  // namespace cuda
 
 #endif
