@@ -134,6 +134,13 @@ jobs:
               cmake -S /src -B /src/build-fedora -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-march=sandybridge -DCMAKE_CXX_FLAGS=-march=sandybridge \
                 -DCMAKE_INSTALL_PREFIX=/usr -DSUNSHINE_ENABLE_CUDA=ON -DSYZYGY_CUDA_GL_ONLY=ON -DSUNSHINE_ENABLE_TRAY=OFF -DBUILD_TESTS=OFF \
                 -DSUNSHINE_ASSETS_DIR=/usr/share/syzygy -DSUNSHINE_EXECUTABLE_PATH=/usr/bin/syzygy
+              # Verify the Pascal-compatible configuration before compiling or publishing.
+              grep -qx "SYZYGY_CUDA_GL_ONLY:BOOL=ON" /src/build-fedora/CMakeCache.txt
+              grep -qx "SUNSHINE_ENABLE_CUDA:BOOL=ON" /src/build-fedora/CMakeCache.txt
+              if grep -q "^CMAKE_CUDA_COMPILER:" /src/build-fedora/CMakeCache.txt; then
+                echo "Unexpected CUDA compiler in driver-only RPM configuration"
+                exit 1
+              fi
               # Keep CI output bounded while preserving the full compiler log as an artifact.
               if ! cmake --build /src/build-fedora --parallel 2 > /src/fedora-compile.log 2>&1; then
                 grep -nE "FAILED:|fatal error:|error:|undefined reference|ninja: build stopped" /src/fedora-compile.log | head -100 || true
