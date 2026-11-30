@@ -39,6 +39,7 @@ namespace cuda {
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y);
 
   int init();
+#endif  // !SYZYGY_CUDA_GL_ONLY
 }  // namespace cuda
 
 typedef struct cudaArray *cudaArray_t;
@@ -63,10 +64,12 @@ namespace cuda {
     void operator()(cudaStream_t ptr);
   };
 
-  using ptr_t = std::unique_ptr<void, freeCudaPtr_t>;
   using stream_t = std::unique_ptr<CUstream_st, freeCudaStream_t>;
 
   stream_t make_stream(int flags = 0);
+
+#ifndef SYZYGY_CUDA_GL_ONLY
+  using ptr_t = std::unique_ptr<void, freeCudaPtr_t>;
 
   struct viewport_t {
     int width, height;
