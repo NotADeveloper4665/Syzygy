@@ -1352,6 +1352,14 @@ namespace stream {
     logging::time_delta_periodic_logger frame_send_batch_latency_logger(debug, "Network: each send_batch() latency");
     logging::time_delta_periodic_logger frame_fec_latency_logger(debug, "Network: each FEC block latency");
     logging::time_delta_periodic_logger frame_network_latency_logger(debug, "Network: frame's overall network latency");
+    logging::min_max_avg_periodic_logger<double> pacing_late_logger(debug, "UDP sender deadline lateness", "ms", 5s);
+    logging::min_max_avg_periodic_logger<double> send_gap_logger(debug, "UDP sender batch submission gap", "ms", 5s);
+    logging::min_max_avg_periodic_logger<double> batch_bytes_logger(debug, "UDP sender batch size", "bytes", 5s);
+    logging::min_max_avg_periodic_logger<double> fec_frame_logger(debug, "UDP sender FEC per frame", "ms", 5s);
+    logging::min_max_avg_periodic_logger<double> crypto_frame_logger(debug, "UDP sender encryption per frame", "ms", 5s);
+    auto next_udp_summary = std::chrono::steady_clock::now() + 5s;
+    uint64_t udp_batches = 0, udp_fallbacks = 0, udp_failures = 0, udp_late = 0;
+    uint64_t udp_frames = 0, udp_keyframes = 0;
 
     crypto::aes_t iv(12);
 
@@ -1558,6 +1566,10 @@ namespace stream {
 
         auto blockIndex = 0;
         bool frame_send_failed = false;
+        std::chrono::steady_clock::duration fec_time {}, crypto_time {};
+        std::optional<std::chrono::steady_clock::time_point> last_batch_submission;
+        ++udp_frames;
+        if (packet->is_idr()) ++udp_keyframes;
         for (auto block = fec_blocks_begin; block != fec_blocks_end; ++block) {
           auto &current_payload = *block;
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
@@ -1581,9 +1593,11 @@ namespace stream {
             }
           }
 
+          const auto fec_start = std::chrono::steady_clock::now();
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
           auto &shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          fec_time += std::chrono::steady_clock::now() - fec_start;
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
@@ -1646,7 +1660,9 @@ namespace stream {
               auto *prefix = (video_packet_enc_prefix_t *) shards.prefix(x);
               prefix->frameNumber = packet->frame_index();
               std::copy(std::begin(iv), std::end(iv), prefix->iv);
+              const auto crypto_start = std::chrono::steady_clock::now();
               session->video.cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag, (uint8_t *) inspect, &iv);
+              crypto_time += std::chrono::steady_clock::now() - crypto_start;
             }
 
             if (x - next_shard_to_send + 1 >= send_batch_size ||
@@ -1668,6 +1684,10 @@ namespace stream {
                   timer->sleep_for(due - now);
                 }
 
+                const auto lateness = std::chrono::steady_clock::now() - due;
+                const auto late_ms = std::max(0.0, std::chrono::duration<double, std::milli>(lateness).count());
+                pacing_late_logger.collect_and_log(late_ms);
+                if (late_ms > 1.0) ++udp_late;
                 ratecontrol_group_packets_sent = 0;
               }
 
@@ -1675,6 +1695,13 @@ namespace stream {
               batch_info.block_offset = next_shard_to_send;
               batch_info.block_count = current_batch_size;
 
+              const auto batch_submission = std::chrono::steady_clock::now();
+              if (last_batch_submission) {
+                send_gap_logger.collect_and_log(std::chrono::duration<double, std::milli>(batch_submission - *last_batch_submission).count());
+              }
+              last_batch_submission = batch_submission;
+              batch_bytes_logger.collect_and_log(static_cast<double>(current_batch_size) * wire_packet_bytes);
+              ++udp_batches;
               frame_send_batch_latency_logger.first_point_now();
               // Use a batched send if it's supported on this platform
               batch_info.fallback_allowed = true;
@@ -1684,6 +1711,7 @@ namespace stream {
                   frame_send_failed = true;
                   break;
                 }
+                ++udp_fallbacks;
                 // Batched send is not available, so send each packet individually
                 BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
                 for (auto y = 0; y < current_batch_size; y++) {
@@ -1741,6 +1769,17 @@ namespace stream {
           ++blockIndex;
         }
 
+        fec_frame_logger.collect_and_log(std::chrono::duration<double, std::milli>(fec_time).count());
+        crypto_frame_logger.collect_and_log(std::chrono::duration<double, std::milli>(crypto_time).count());
+        if (frame_send_failed) ++udp_failures;
+        const auto summary_now = std::chrono::steady_clock::now();
+        if (summary_now >= next_udp_summary) {
+          BOOST_LOG(debug) << "UDP sender (5s): frames=" << udp_frames << ", keyframes=" << udp_keyframes
+                           << ", batches=" << udp_batches << ", fallback=" << udp_fallbacks
+                           << ", failed_frames=" << udp_failures << ", deadlines_late_over_1ms=" << udp_late;
+          udp_frames = udp_keyframes = udp_batches = udp_fallbacks = udp_failures = udp_late = 0;
+          next_udp_summary = summary_now + 5s;
+        }
         session->video.lowseq = lowseq;
         if (frame_send_failed) {
           if (!session->video.awaiting_send_recovery) {
