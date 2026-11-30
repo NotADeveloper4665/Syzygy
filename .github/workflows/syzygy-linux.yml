@@ -137,6 +137,13 @@ jobs:
               wget -q -O /tmp/cuda.run https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_575.57.08_linux.run
               sh /tmp/cuda.run --silent --toolkit --override --toolkitpath=/opt/cuda
               rm /tmp/cuda.run
+              # CUDA 12.9 predates the glibc declarations of these C23 functions.
+              # Match glibc exception specifications on the CUDA declarations.
+              cuda_math=/opt/cuda/targets/x86_64-linux/include/crt/math_functions.h
+              sed -E -i "s/(extern[[:space:]]+__DEVICE_FUNCTIONS_DECL__[[:space:]]+__device_builtin__[[:space:]]+(double|float)[[:space:]]+(sinpi|sinpif|cospi|cospif|rsqrt|rsqrtf)\\([^;]*\\));/\\1 noexcept (true);/" "$cuda_math"
+              for fn in sinpi sinpif cospi cospif rsqrt rsqrtf; do
+                grep -Eq "__device_builtin__.*[[:space:]]$fn\\([^;]*\\)[[:space:]]+noexcept" "$cuda_math" || { echo "Missing CUDA glibc compatibility declaration: $fn"; exit 1; }
+              done
               cmake -S /src -B /src/build-fedora -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-march=sandybridge -DCMAKE_CXX_FLAGS=-march=sandybridge \
                 -DCMAKE_INSTALL_PREFIX=/usr -DSUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/clang++-19 -DCMAKE_CUDA_ARCHITECTURES=61 -DSUNSHINE_ENABLE_TRAY=OFF -DBUILD_TESTS=OFF \
                 -DSUNSHINE_ASSETS_DIR=/usr/share/syzygy -DSUNSHINE_EXECUTABLE_PATH=/usr/bin/syzygy
