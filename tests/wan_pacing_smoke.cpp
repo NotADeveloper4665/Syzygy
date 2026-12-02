@@ -49,6 +49,18 @@ int main() {
   assert(syzygy::udp_batch_packets(1, 100, false) == 64);
   assert(syzygy::udp_batch_packets(65536, 100, false) == 1);
   assert(syzygy::udp_batch_packets(0, 100, false) == 1);
+  // The ordinary UDP sender must shorten its transmission window as the
+  // queued frame ages, without accumulating pacing delay behind old work.
+  const syzygy::udp_frame_pacer fresh(5000, 60, 12000, 1200, 0us, false);
+  const syzygy::udp_frame_pacer queued(5000, 60, 12000, 1200, 6ms, false);
+  const syzygy::udp_frame_pacer overdue(5000, 60, 12000, 1200, 10ms, false);
+  const syzygy::udp_frame_pacer shared(5000, 60, 12000, 1200, 0us, true);
+  assert(fresh.offset(10) < 8ms);
+  assert(queued.offset(10) < fresh.offset(10));
+  assert(overdue.offset(10) < queued.offset(10));
+  assert(shared.offset(10) == overdue.offset(10));
+  const syzygy::udp_frame_pacer faster(50000, 60, 12000, 1200, 0us, false);
+  assert(faster.offset(10) < fresh.offset(10));
   auto epoch = origin;
   assert(!syzygy::rebase_udp_deadline(epoch, origin + 2ms, origin + 3ms));
   assert(epoch == origin);
