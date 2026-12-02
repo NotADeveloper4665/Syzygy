@@ -1504,8 +1504,18 @@ namespace platf {
     msg.Control.len = cmbuflen;
 
     // If USO is not supported, this will fail and the caller will fall back to unbatched sends.
-    DWORD bytes_sent;
-    return WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    DWORD bytes_sent = 0;
+    const auto result = WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr);
+    if (result == SOCKET_ERROR) {
+      return false;
+    }
+    const auto expected_bytes = send_info.block_count * (send_info.header_size + send_info.payload_size);
+    if (bytes_sent != expected_bytes) {
+      // A successful partial submission cannot be replayed from the start.
+      send_info.fallback_allowed = false;
+      return false;
+    }
+    return true;
   }
 
   bool send(send_info_t &send_info) {

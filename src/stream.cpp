@@ -1686,18 +1686,17 @@ namespace stream {
                   ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start + packet_offset(ratecontrol_frame_packets_sent);
                 auto now = std::chrono::steady_clock::now();
-                // Measure the original missed deadline, then shift the schedule
-                // forward to prevent overdue batches from being sent together.
+                const auto scheduled_due = due;
+                // Shift the schedule forward to prevent overdue batches from
+                // being sent together, but report the original missed deadline.
                 if (!shared_sender && syzygy::rebase_udp_deadline(ratecontrol_frame_start, due, now)) {
-                  pacing_late_logger.collect_and_log(std::chrono::duration<double, std::milli>(now - due).count());
-                  ++udp_late;
                   due = now;
                 }
                 if (now < due) {
                   timer->sleep_for(due - now);
                 }
 
-                const auto lateness = std::chrono::steady_clock::now() - due;
+                const auto lateness = std::chrono::steady_clock::now() - scheduled_due;
                 const auto late_ms = std::max(0.0, std::chrono::duration<double, std::milli>(lateness).count());
                 pacing_late_logger.collect_and_log(late_ms);
                 if (late_ms > 1.0) ++udp_late;

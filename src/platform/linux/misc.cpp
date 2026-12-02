@@ -448,7 +448,10 @@ std::string get_local_ip_for_gateway() {
   }
 
   bool send_batch(batched_send_info_t &send_info) {
-    send_info.fallback_allowed = false;
+    // Only the first unsuccessful syscall can be retried as individual
+    // datagrams. Once any batch has been accepted, retrying from the start
+    // would transmit duplicate RTP sequence numbers.
+    send_info.fallback_allowed = true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
@@ -570,15 +573,18 @@ std::string get_local_ip_for_gateway() {
         });
         if (bytes_sent < 0) {
           if (errno == ETIMEDOUT || seg_index != 0) {
+            send_info.fallback_allowed = false;
             return false;
           }
           break;
         }
 
         if (bytes_sent == 0 || bytes_sent % msg_size != 0) {
+          send_info.fallback_allowed = false;
           return false;
         }
         seg_index += bytes_sent / msg_size;
+        send_info.fallback_allowed = false;
       }
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
@@ -622,10 +628,14 @@ std::string get_local_ip_for_gateway() {
           return sendmmsg(sockfd, &msgs[blocks_sent], send_info.block_count - blocks_sent, MSG_DONTWAIT);
         });
         if (msgs_sent <= 0) {
+          // A failed first sendmmsg() has not consumed any datagrams. Later
+          // failures must trigger recovery rather than retransmit the batch.
+          send_info.fallback_allowed = blocks_sent == 0 && errno != ETIMEDOUT;
           return false;
         }
 
         blocks_sent += msgs_sent;
+        send_info.fallback_allowed = false;
       }
 
       return true;
