@@ -716,6 +716,12 @@ std::string get_local_ip_for_gateway() {
 
     msg.msg_controllen = cmbuflen;
 
+    if (send_info.deadline) {
+      return detail::send_video_datagrams(sockfd, *send_info.deadline, [&] {
+        return sendmsg(sockfd, &msg, MSG_DONTWAIT);
+      }) >= 0;
+    }
+
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
     // If there's no send buffer space, wait for some to be available

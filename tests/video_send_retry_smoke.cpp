@@ -39,6 +39,16 @@ int main() {
   assert(errno == ETIMEDOUT);
   assert(attempts > 0);
 
+  // Fallback must not submit any datagram after the shared batch deadline.
+  attempts = 0;
+  auto counted_submit = [&] {
+    ++attempts;
+    return submit();
+  };
+  assert(send_video_datagrams(pipe_fds[1], steady_clock::now() - 1ms, counted_submit) == -1);
+  assert(errno == ETIMEDOUT);
+  assert(attempts == 0);
+
   close(pipe_fds[1]);
   close(pipe_fds[0]);
 }

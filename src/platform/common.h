@@ -6,6 +6,7 @@
 
 // standard includes
 #include <bitset>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -709,6 +710,9 @@ namespace platf {
     boost::asio::ip::address &target_address;
     uint16_t target_port;
     boost::asio::ip::address &source_address;
+
+    // Linux video fallback shares one deadline across all individual datagrams.
+    std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt;
   };
 
   bool send(send_info_t &send_info);

@@ -1736,6 +1736,7 @@ namespace stream {
                     peer_address,
                     session->video.peer.port(),
                     session->localAddress,
+                    batch_submission + 5ms,
                   };
 
                   if (!platf::send(send_info)) {

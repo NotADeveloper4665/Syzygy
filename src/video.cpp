@@ -1253,6 +1253,7 @@ namespace video {
 
     auto pull_free_image_callback = [&](std::shared_ptr<platf::img_t> &img_out) -> bool {
       img_out.reset();
+      const auto pool_deadline = std::chrono::steady_clock::now() + 5s;
       while (capture_ctx_queue->running()) {
         // pick first allocated but unused
         for (auto it = imgs.begin(); it != imgs.end(); it++) {
@@ -1288,7 +1289,14 @@ namespace video {
           img_out->frame_timestamp.reset();
           return true;
         } else {
-          // sleep and retry if image pool is full
+          if (std::chrono::steady_clock::now() >= pool_deadline) {
+            BOOST_LOG(error) << "Capture image pool stalled for 5s; stopping capture sessions";
+            for (const auto &img : imgs) {
+              BOOST_LOG(error) << "Capture image references: " << img.use_count();
+            }
+            return false;
+          }
+          // Sleep and retry without freeing images still owned by an encoder.
           std::this_thread::sleep_for(1ms);
         }
       }
@@ -1353,7 +1361,15 @@ namespace video {
             // display_wp is modified in this thread only
             // Wait for the other shared_ptr's of display to be destroyed.
             // New displays will only be created in this thread.
+            const auto release_deadline = std::chrono::steady_clock::now() + 5s;
             while (display_wp->use_count() != 1) {
+              if (!capture_ctx_queue->running()) {
+                return;
+              }
+              if (std::chrono::steady_clock::now() >= release_deadline) {
+                BOOST_LOG(error) << "Display release stalled for 5s during capture reinit; stopping capture sessions";
+                return;
+              }
               // Free images that weren't consumed by the encoders. These can reference the display and prevent
               // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
               // conditions where the encoding loop might free a good frame after reinitializing if we capture
