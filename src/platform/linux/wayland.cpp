@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <cstdlib>
+#include <cerrno>
 
 // platform includes
 #include <drm_fourcc.h>
@@ -78,19 +79,28 @@ namespace wl {
    * @param timeout The timeout in milliseconds.
    * @return `true` if new events were dispatched or `false` if the timeout expired.
    */
+  bool display_t::failed() const {
+    return wl_display_get_error(display_internal.get()) != 0;
+  }
+
   bool display_t::dispatch(std::chrono::milliseconds timeout) {
     // Check if any events are queued already. If not, flush
     // outgoing events, and prepare to wait for readability.
     if (wl_display_prepare_read(display_internal.get()) == 0) {
-      wl_display_flush(display_internal.get());
+      if (wl_display_flush(display_internal.get()) < 0 && errno != EAGAIN) {
+        wl_display_cancel_read(display_internal.get());
+        return false;
+      }
 
       // Wait for an event to come in
       struct pollfd pfd = {};
       pfd.fd = wl_display_get_fd(display_internal.get());
       pfd.events = POLLIN;
-      if (poll(&pfd, 1, timeout.count()) == 1 && (pfd.revents & POLLIN)) {
-        // Read the new event(s)
-        wl_display_read_events(display_internal.get());
+      if (poll(&pfd, 1, timeout.count()) == 1 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+        // Read also on hangup so libwayland records the terminal connection error.
+        if (wl_display_read_events(display_internal.get()) < 0) {
+          return false;
+        }
       } else {
         // We timed out, so unlock the queue now
         wl_display_cancel_read(display_internal.get());
@@ -99,8 +109,7 @@ namespace wl {
     }
 
     // Dispatch any existing or new pending events
-    wl_display_dispatch_pending(display_internal.get());
-    return true;
+    return wl_display_dispatch_pending(display_internal.get()) >= 0;
   }
 
   wl_registry *display_t::registry() {

@@ -144,6 +144,8 @@ namespace portal {
     struct pw_buffer *current_buffer;
     bool frame_pending = false;
     bool strict_dmabuf = false;
+    bool failed = false;
+    bool connected = false;
     uint64_t drm_format;
   };
 
@@ -782,7 +784,7 @@ namespace portal {
       core = fd >= 0 ? pw_context_connect_fd(context, dup(fd), nullptr, 0) :
                        pw_context_connect(context, nullptr, 0);
       if (!core) throw std::runtime_error("Could not connect to the headless PipeWire server");
-      pw_core_add_listener(core, &core_listener, &core_events, nullptr);
+      pw_core_add_listener(core, &core_listener, &core_events, this);
     }
 
     bool ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const uint32_t refresh_rate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
@@ -846,14 +848,28 @@ namespace portal {
       return true;
     }
 
-    void fill_img(platf::img_t *img) {
+    platf::capture_e fill_img(platf::img_t *img) {
       pw_thread_loop_lock(loop);
+      auto unlock = util::fail_guard([&]() { pw_thread_loop_unlock(loop); });
       img->data = nullptr;
+      if (core_failed || stream_data.failed) {
+        return platf::capture_e::reinit;
+      }
+      // PAUSED and a STREAMING source with no update are both valid on a static desktop.
+      if (stream_data.format.info.raw.size.width &&
+          (stream_data.format.info.raw.size.width != static_cast<uint32_t>(img->width) ||
+           stream_data.format.info.raw.size.height != static_cast<uint32_t>(img->height))) {
+        return platf::capture_e::reinit;
+      }
 
       if (stream_data.current_buffer && stream_data.frame_pending) {
         stream_data.frame_pending = false;
         struct spa_buffer *buf;
         buf = stream_data.current_buffer->buffer;
+        if (!buf || buf->n_datas == 0 || !buf->datas[0].chunk) {
+          BOOST_LOG(error) << "PipeWire delivered an invalid capture buffer";
+          return platf::capture_e::reinit;
+        }
         if (buf->datas[0].chunk->size != 0) {
           if (buf->datas[0].type == SPA_DATA_DmaBuf) {
             const auto img_descriptor = static_cast<egl::img_descriptor_t *>(img);
@@ -863,7 +879,14 @@ namespace portal {
             img_descriptor->sd.fourcc = stream_data.drm_format;
 
             for (int i = 0; i < MIN(buf->n_datas, 4); i++) {
+              if (!buf->datas[i].chunk || buf->datas[i].fd < 0) {
+                return platf::capture_e::reinit;
+              }
               img_descriptor->sd.fds[i] = dup(buf->datas[i].fd);
+              if (img_descriptor->sd.fds[i] < 0) {
+                BOOST_LOG(error) << "Could not duplicate PipeWire DMA-BUF descriptor: " << strerror(errno);
+                return platf::capture_e::error;
+              }
               img_descriptor->sd.pitches[i] = buf->datas[i].chunk->stride;
               img_descriptor->sd.offsets[i] = buf->datas[i].chunk->offset;
             }
@@ -881,7 +904,7 @@ namespace portal {
         }
       }
 
-      pw_thread_loop_unlock(loop);
+      return platf::capture_e::ok;
     }
 
   private:
@@ -892,6 +915,7 @@ namespace portal {
     struct stream_data_t stream_data {};
     int fd = -1;
     int node = -1;
+    bool core_failed = false;  // Accessed only with the PipeWire loop lock held.
 
     static struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, uint32_t refresh_rate, int32_t format, uint64_t *modifiers, int n_modifiers) {
       struct spa_pod_frame object_frame;
@@ -935,8 +959,34 @@ namespace portal {
       BOOST_LOG(info) << "Connected to pipewire version "sv << pw_info->version;
     }
 
-    static void on_core_error_cb([[maybe_unused]] void *user_data, const uint32_t id, const int seq, [[maybe_unused]] int res, const char *message) {
-      BOOST_LOG(info) << "Pipewire Error, id:"sv << id << " seq:"sv << seq << " message: "sv << message;
+    static void on_core_error_cb(void *user_data, const uint32_t id, const int seq, int res, const char *message) {
+      BOOST_LOG(warning) << "Pipewire Error, id:"sv << id << " seq:"sv << seq << " message: "sv << message;
+      // A core error invalidates this connection. Object errors need not do so;
+      // terminal stream errors are handled by the state listener below.
+      if (id == PW_ID_CORE && res < 0) {
+        static_cast<pipewire_t *>(user_data)->core_failed = true;
+      }
+    }
+
+    static void on_state_changed(void *user_data, [[maybe_unused]] pw_stream_state old_state, pw_stream_state state, const char *error) {
+      const auto d = static_cast<stream_data_t *>(user_data);
+      if (state == PW_STREAM_STATE_ERROR ||
+          (state == PW_STREAM_STATE_UNCONNECTED && d->connected)) {
+        d->failed = true;
+        BOOST_LOG(warning) << "PipeWire capture disconnected: " << (error ? error : "no error details");
+      }
+      if (state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING) {
+        d->connected = true;
+      }
+    }
+
+    static void on_remove_buffer(void *user_data, pw_buffer *buffer) {
+      const auto d = static_cast<stream_data_t *>(user_data);
+      if (d->current_buffer == buffer) {
+        // PipeWire owns removal; this buffer must never be read or requeued again.
+        d->current_buffer = nullptr;
+        d->frame_pending = false;
+      }
     }
 
     constexpr static const struct pw_core_events core_events = {
@@ -975,12 +1025,14 @@ namespace portal {
     static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
 
-      d->current_buffer = nullptr;
-      d->frame_pending = false;
-
       if (param == nullptr || id != SPA_PARAM_Format) {
         return;
       }
+      if (d->current_buffer) {
+        pw_stream_queue_buffer(d->stream, d->current_buffer);
+        d->current_buffer = nullptr;
+      }
+      d->frame_pending = false;
       if (spa_format_parse(param, &d->format.media_type, &d->format.media_subtype) < 0) {
         return;
       }
@@ -1033,7 +1085,9 @@ namespace portal {
 
     constexpr static const struct pw_stream_events stream_events = {
       .version = PW_VERSION_STREAM_EVENTS,
+      .state_changed = on_state_changed,
       .param_changed = on_param_changed,
+      .remove_buffer = on_remove_buffer,
       .process = on_process,
     };
   };
@@ -1118,7 +1172,13 @@ namespace portal {
 
       const auto img_egl = static_cast<egl::img_descriptor_t *>(img_out.get());
       img_egl->reset();
-      pipewire.fill_img(img_egl);
+      const auto status = pipewire.fill_img(img_egl);
+      if (status != platf::capture_e::ok) {
+        // A cached portal node/geometry may now be stale. Recreate it only on
+        // an explicit failure or format change, never on lack of desktop damage.
+        session_cache_t::instance().invalidate();
+        return status;
+      }
 
       // Check if we got valid data (either DMA-BUF fd or memory pointer)
       if (img_egl->sd.fds[0] < 0 && img_egl->data == nullptr) {
