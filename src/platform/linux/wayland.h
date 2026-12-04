@@ -186,7 +186,7 @@ namespace wl {
     // Wait up to the timeout to read and dispatch new events
     bool dispatch(std::chrono::milliseconds timeout);
 
-    bool failed() const;
+    bool failed();
 
     // Get the registry associated with the display
     // No need to manually free the registry

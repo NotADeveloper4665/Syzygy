@@ -79,7 +79,7 @@ namespace wl {
    * @param timeout The timeout in milliseconds.
    * @return `true` if new events were dispatched or `false` if the timeout expired.
    */
-  bool display_t::failed() const {
+  bool display_t::failed() {
     return wl_display_get_error(display_internal.get()) != 0;
   }
 
